@@ -84,6 +84,14 @@ The other design is for the host to grant the modem room for received data, so t
 
 A modem that can truly hold the other station back, without it looking like a failure, would be a reason to add it.
 
+## Call signs
+
+Every call sign in the interface, `my_call`, each of `aux_calls`, `to` and `call_as`, is 3 to 10 characters from A-Z, 0-9, `/` and `-`, counting any suffix. Lower case is accepted and made upper. Anything else is refused with `BAD_ARGUMENT`.
+
+Ten is a decision, not an oversight. An ordinary amateur call sign is at most seven characters, which leaves room for `-T` or an SSID up to `-15`, and ten is what a modem can carry in a short, heavily protected control frame without giving up robustness. What does not fit is a call sign with a portable prefix, such as `VP2E/W6AAA`, once a suffix is added, or a tactical address longer than ten characters. A host that has one of those uses the plain call sign for the link and keeps the longer form for what it sends over it.
+
+A modem whose own frames carry fewer characters refuses what it cannot carry, the same way.
+
 ## Bandwidth
 
 `Welcome.bandwidths_hz` lists the bandwidths the modem can use, in Hz and narrowest first, as the modem names them. Mercury would list 500, 2300 and 2750; Ratchet lists 1900, the only one it has.
@@ -104,7 +112,7 @@ Three things follow, and none of them is the modem's to check:
 
 - The station identifies under that call sign for the session. Whether it may is the operator's business, as it is for `my_call`.
 - Calling as a call sign does not make the station answer to it. If the other station is to call it back, it belongs in `aux_calls` as well.
-- A modem may refuse a call sign it cannot carry, with `BAD_ARGUMENT`. Ratchet carries 3 to 10 characters, so a call sign already that long has no room for a suffix.
+- It is a call sign like any other, and the limit in [Call signs](#call-signs) includes its suffix.
 
 On a version 1 connection there is no `call_as` and every call is made as `my_call`.
 
@@ -203,7 +211,7 @@ The lead can be set up to 1000 ms. The modems answer each other 200 ms after a t
 Tincan was written for Ratchet, and nothing else speaks it yet; version 2 is the first change made for another modem's sake. Most of it is not about Ratchet: calling, answering, sending bytes, learning what became of them, and leaving are the same for any modem that holds a connection between two stations. The parts that are Ratchet's own are few.
 
 - `Link.level` is Ratchet's speed level, 0 to 10. Another modem would report its own figure or leave it at zero.
-- A call sign is 3 to 10 characters from A-Z, 0-9, `/` and `-`, because that is what Ratchet's frames carry.
+- A call sign is 3 to 10 characters from A-Z, 0-9, `/` and `-`, suffix included. See [Call signs](#call-signs).
 - The limits in `Welcome` and the defaults in `Configure` are Ratchet's. A host should read the limits from `Welcome` and not assume them.
 - There is no unconnected mode, because Ratchet has none. Bandwidth came in with version 2, when a modem with three of them was proposed.
 

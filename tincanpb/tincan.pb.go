@@ -483,7 +483,8 @@ func (x *Hello) GetKeepaliveS() uint32 {
 // empty or zero keeps its current value.
 type Configure struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// This station's call sign: 3 to 10 characters from A-Z, 0-9, '/' and '-'.
+	// This station's call sign. Like every call sign in this file it is 3 to 10
+	// characters from A-Z, 0-9, '/' and '-', counting any suffix such as -T.
 	MyCall string `protobuf:"bytes,1,opt,name=my_call,json=myCall,proto3" json:"my_call,omitempty"`
 	// Milliseconds between Transmit{on} and the first audio, to let the host
 	// key the transmitter. Default 50, at most 1000.
@@ -671,8 +672,8 @@ type Connect struct {
 	// Version 2, where it is required: the call sign to call as, so that every
 	// call names both stations. Usually my_call, but any call sign the station
 	// may use, such as one with a suffix for one kind of session; it need not
-	// be an auxiliary call sign, which is about calls answered. A modem may
-	// refuse one it cannot carry. Connected.called repeats it.
+	// be an auxiliary call sign, which is about calls answered. At most 10
+	// characters with its suffix, like any call sign. Connected.called repeats it.
 	CallAs        string `protobuf:"bytes,4,opt,name=call_as,json=callAs,proto3" json:"call_as,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
