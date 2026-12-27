@@ -68,7 +68,7 @@ type Modem struct {
 	Bandwidth uint32
 
 	// CallAs, if not empty, is the call sign calls are made as, in place of
-	// the station's own: one of those given to SetAuxCalls.
+	// the station's own. It need not be one given to SetAuxCalls.
 	CallAs string
 
 	// Network is the name the sessions' addresses give for their network:
@@ -417,6 +417,27 @@ func (m *Modem) disconnected(e Ended) {
 // the other station has answered, or with a *CallError when the modem has
 // given up. Cancelling ctx takes the call back.
 func (m *Modem) DialContext(ctx context.Context, call string) (net.Conn, error) {
+	return m.DialAs(ctx, m.CallAs, call)
+}
+
+// DialAs is DialContext under the call sign as, for this call alone: the
+// station's own with a suffix, say. Empty means CallAs, or failing that the
+// station's own. A version 2 modem is told on every call who is calling; a
+// version 1 modem has no way to be told and calls as the station's own, so
+// asking it for anything else is refused.
+func (m *Modem) DialAs(ctx context.Context, as, call string) (net.Conn, error) {
+	if as == "" {
+		as = m.CallAs
+	}
+	if as == "" {
+		as = m.myCall
+	}
+	if m.welcome.Version < 2 {
+		if as != m.myCall {
+			return nil, &Refused{Unsupported, "the modem speaks version 1 of the interface, which calls only as the station's own call sign"}
+		}
+		as = ""
+	}
 	m.mu.Lock()
 	if m.err != nil {
 		m.mu.Unlock()
@@ -430,7 +451,7 @@ func (m *Modem) DialContext(ctx context.Context, call string) (net.Conn, error) 
 	m.dial = wait
 	m.mu.Unlock()
 
-	if err := m.request(connectMsg(call, m.Bandwidth, m.CallAs)); err != nil {
+	if err := m.request(connectMsg(call, m.Bandwidth, as)); err != nil {
 		m.mu.Lock()
 		if m.dial == wait {
 			m.dial = nil

@@ -698,3 +698,54 @@ func TestAModemThatGoesSilentIsGivenUp(t *testing.T) {
 		t.Error("the connection outlived the modem")
 	}
 }
+
+func TestEveryCallSaysWhoIsCalling(t *testing.T) {
+	quiet(t)
+	f := newFake(t).two(0)
+	m := f.open(2048)
+	call := func(dial func() (net.Conn, error), as string) {
+		t.Helper()
+		got := make(chan net.Conn, 1)
+		go func() {
+			c, err := dial()
+			if err != nil {
+				t.Errorf("dial: %v", err)
+			}
+			got <- c
+		}()
+		id, field, msg := f.request()
+		if field != reqConnect || msg.GetConnect().GetTo() != "K7BBB" || msg.GetConnect().GetCallAs() != as {
+			t.Fatalf("connect: %v", msg)
+		}
+		f.result(id, OK)
+		f.send(&pb.FromModem{Msg: &pb.FromModem_Connected{Connected: &pb.Connected{Peer: "K7BBB", Called: as}}})
+		c := <-got
+		if c.LocalAddr().String() != as {
+			t.Errorf("local address %v, called as %s", c.LocalAddr(), as)
+		}
+		closed := make(chan error, 1)
+		go func() { closed <- c.Close() }()
+		f.ok(reqDisconnect)
+		f.disconnected(Ended{Peer: "K7BBB", Reason: ClosedByHost})
+		<-closed
+	}
+	// With nothing said, as the station itself; and for one call, as it asks.
+	call(func() (net.Conn, error) { return m.DialContext(context.Background(), "K7BBB") }, "W6AAA")
+	call(func() (net.Conn, error) { return m.DialAs(context.Background(), "W6AAA-T", "K7BBB") }, "W6AAA-T")
+	call(func() (net.Conn, error) { return m.DialContext(context.Background(), "K7BBB") }, "W6AAA")
+}
+
+func TestAVersionOneModemCallsOnlyAsItself(t *testing.T) {
+	f := newFake(t)
+	m := f.open(2048)
+	var r *Refused
+	if _, err := m.DialAs(context.Background(), "W6AAA-T", "K7BBB"); !errors.As(err, &r) || r.Code != Unsupported {
+		t.Errorf("dial as another: %v", err)
+	}
+	// As itself it is not told who is calling: version 1 has no such field.
+	go m.DialAs(context.Background(), "W6AAA", "K7BBB")
+	_, field, msg := f.request()
+	if field != reqConnect || msg.GetConnect().GetCallAs() != "" {
+		t.Errorf("connect: %v", msg)
+	}
+}

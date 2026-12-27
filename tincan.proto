@@ -94,8 +94,11 @@ message Connect {
   // Version 2. The widest bandwidth for this call alone, in Hz; zero means
   // the standing setting.
   uint32 bandwidth_hz = 3;
-  // Version 2. The call sign to call as: my_call or one of the auxiliary
-  // call signs. Empty means my_call. Connected.called repeats it.
+  // Version 2, where it is required: the call sign to call as, so that every
+  // call names both stations. Usually my_call, but any call sign the station
+  // may use, such as one with a suffix for one kind of session; it need not
+  // be an auxiliary call sign, which is about calls answered. A modem may
+  // refuse one it cannot carry. Connected.called repeats it.
   string call_as = 4;
 }
 

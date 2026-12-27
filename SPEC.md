@@ -38,7 +38,7 @@ d7 52 00 0d   08 07 2a 09 0a 05 4b 37 42 42 42 10 05
 Version 2 answers four things Martin Hebnes Pedersen asked for when he [proposed Tincan to the Mercury modem](https://github.com/Rhizomatica/mercury/issues/937), reading it as the author of a host:
 
 - **Bandwidth**, as a standing setting, a per-call choice and a reported result ([Bandwidth](#bandwidth)).
-- **More than one call sign** for a station that listens ([Auxiliary call signs](#auxiliary-call-signs)).
+- **More than one call sign** for a station that listens ([Auxiliary call signs](#auxiliary-call-signs)), and both stations named on every call ([Who is calling](#who-is-calling)).
 - **Liveness**: each side can promise to keep talking, and be given up if it stops ([Liveness](#liveness)).
 - **What happens when the host stops reading**, stated as a rule ([A host that stops reading](#a-host-that-stops-reading)).
 
@@ -96,7 +96,17 @@ The two modems may settle on less than was asked for. `Connected.bandwidth_hz` i
 
 `Configure.aux_calls` gives further call signs the station answers to besides `my_call`, as a Winlink gateway or a listening Pat needs. `Welcome.aux_calls` is how many the modem takes; zero means it takes none. The list is replaced whole each time it is sent, an empty list clears it, and a `Configure` without the field leaves it alone. That is why it is a message holding a list and not a bare list, which could not tell "none" from "not mentioned".
 
-`Connect.call_as` makes a call as one of them; left empty, the call is made as `my_call`. Anything that is neither `my_call` nor in the list is refused with `BAD_ARGUMENT`.
+## Who is calling
+
+On a version 2 connection every `Connect` names both stations: `to`, and `call_as`, the call sign the call is made under. A `Connect` without `call_as` is refused with `BAD_ARGUMENT`. Usually it is `my_call`, but a host may call as something else for one session, as Pat does when it adds `-T` for a radio-only Winlink session, and the modem does not need to have been told of it beforehand. Naming it on every call, as VARA's host interface does, leaves nothing to a default that host and modem might see differently.
+
+Three things follow, and none of them is the modem's to check:
+
+- The station identifies under that call sign for the session. Whether it may is the operator's business, as it is for `my_call`.
+- Calling as a call sign does not make the station answer to it. If the other station is to call it back, it belongs in `aux_calls` as well.
+- A modem may refuse a call sign it cannot carry, with `BAD_ARGUMENT`. Ratchet carries 3 to 10 characters, so a call sign already that long has no room for a suffix.
+
+On a version 1 connection there is no `call_as` and every call is made as `my_call`.
 
 `Connected.called` is the call sign the station has in the session: for a call it answered, the one the other station called; for a call it made, the one it was made as. A modem answers, identifies and says goodbye under that call sign for the session, so the auxiliary call signs must be ones the station may identify with.
 
@@ -234,7 +244,7 @@ The Ratchet repository also has a host in about 220 lines of Python, [`ratchet_h
 ## How it is tested
 
 - The Ratchet modem encodes and decodes these messages with its own code, to stay free of outside dependencies. Its `cargo test` checks that code against 70 messages written by the standard Protocol Buffers library for Python: it must write the same bytes and read them back. It also checks that fields and requests from a later version are skipped, and that damaged input is refused.
-- In the Ratchet repository, [`host_test.py`](https://github.com/jliphard/ratchet-hf/blob/main/modem/host-example/host_test.py) drives two modems from outside with the standard library and checks each rule above on every message as it arrives: bad openings, a second host, every refusal, a call nobody answers, a cancelled call, 24000 bytes one way against a full queue with 5000 the other, `Disconnect` with 3000 bytes still queued, a second session cut short by `Abort`, and a host that vanishes in mid-session. For version 2 it checks that a version 1 host is offered nothing new, then bandwidths accepted and refused, sessions under an auxiliary call sign and under the station's own, a call made as an auxiliary call sign and refused as one that is not set, a cleared auxiliary call sign going unanswered, the modem's heartbeat, and a host dropped for breaking its keepalive. It takes about three minutes in real time. With `--fast` the simulated radio runs ahead of the clock and it takes a few seconds; run that way it passed on 30 different fading sequences.
+- In the Ratchet repository, [`host_test.py`](https://github.com/jliphard/ratchet-hf/blob/main/modem/host-example/host_test.py) drives two modems from outside with the standard library and checks each rule above on every message as it arrives: bad openings, a second host, every refusal, a call nobody answers, a cancelled call, 24000 bytes one way against a full queue with 5000 the other, `Disconnect` with 3000 bytes still queued, a second session cut short by `Abort`, and a host that vanishes in mid-session. For version 2 it checks that a version 1 host is offered nothing new, then bandwidths accepted and refused, sessions under an auxiliary call sign and under the station's own, a call made as an auxiliary call sign and as one with a suffix that was never registered, a call refused for not saying who is calling, a cleared auxiliary call sign going unanswered, the modem's heartbeat, and a host dropped for breaking its keepalive. It takes about three minutes in real time. With `--fast` the simulated radio runs ahead of the clock and it takes a few seconds; run that way it passed on 30 different fading sequences.
 - The Go client here is generated from `tincan.proto` by the standard tool. `go test -race ./...` runs it against a scripted modem of each version, and checks the bytes it writes and reads against the same reference messages the modem's tests use.
 - With the Go client, two copies of Pat have exchanged Winlink messages through two Ratchet modems at 14 and 6 dB in the simulated ionosphere, including a call nobody answers, a transfer aborted halfway and sent again, and a modem restarted under a listening Pat.
 

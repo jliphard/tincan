@@ -668,8 +668,11 @@ type Connect struct {
 	// Version 2. The widest bandwidth for this call alone, in Hz; zero means
 	// the standing setting.
 	BandwidthHz uint32 `protobuf:"varint,3,opt,name=bandwidth_hz,json=bandwidthHz,proto3" json:"bandwidth_hz,omitempty"`
-	// Version 2. The call sign to call as: my_call or one of the auxiliary
-	// call signs. Empty means my_call. Connected.called repeats it.
+	// Version 2, where it is required: the call sign to call as, so that every
+	// call names both stations. Usually my_call, but any call sign the station
+	// may use, such as one with a suffix for one kind of session; it need not
+	// be an auxiliary call sign, which is about calls answered. A modem may
+	// refuse one it cannot carry. Connected.called repeats it.
 	CallAs        string `protobuf:"bytes,4,opt,name=call_as,json=callAs,proto3" json:"call_as,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
