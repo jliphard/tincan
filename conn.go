@@ -13,8 +13,10 @@ import (
 // Conn is one session with another station. It is a net.Conn; Flush,
 // TxBufferLen and Ended add what a radio link has and a socket has not.
 type Conn struct {
-	m    *Modem
-	peer string
+	m         *Modem
+	peer      string
+	called    string // this station's call sign in the session, if the modem said
+	bandwidth uint32 // Hz, if the modem said
 
 	mu   sync.Mutex
 	cond *sync.Cond
@@ -222,7 +224,19 @@ func (c *Conn) Close() error {
 	return nil
 }
 
-func (c *Conn) LocalAddr() net.Addr  { return c.m.addr(c.m.myCall) }
+// LocalAddr is the call sign this station has in the session: its own, or
+// the auxiliary call sign the other station called.
+func (c *Conn) LocalAddr() net.Addr {
+	if c.called != "" {
+		return c.m.addr(c.called)
+	}
+	return c.m.addr(c.m.myCall)
+}
+
+// Bandwidth is what the two modems settled on for the session, in Hz; zero
+// if the modem did not say, as one speaking version 1 does not.
+func (c *Conn) Bandwidth() uint32 { return c.bandwidth }
+
 func (c *Conn) RemoteAddr() net.Addr { return c.m.addr(c.peer) }
 
 func (c *Conn) SetDeadline(t time.Time) error {

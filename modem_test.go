@@ -20,6 +20,9 @@ type fake struct {
 	t    *testing.T
 	l    net.Listener
 	conn net.Conn
+	// What the fake says of itself; a version 1 modem unless a test sets it.
+	welcome *pb.Welcome
+	hello   *pb.Hello // what the client said
 }
 
 func newFake(t *testing.T) *fake {
@@ -47,6 +50,7 @@ const (
 	reqDisconnect = 7
 	reqAbort      = 8
 	reqIdentify   = 9
+	reqPing       = 10
 )
 
 // request reads the client's next request: its id, which it is, and the
@@ -79,6 +83,8 @@ func (f *fake) request() (id uint32, field int, msg *pb.ToModem) {
 		field = reqAbort
 	case *pb.ToModem_Identify:
 		field = reqIdentify
+	case *pb.ToModem_Ping:
+		field = reqPing
 	}
 	return msg.Id, field, msg
 }
@@ -143,10 +149,16 @@ func (f *fake) open(maxPayload uint32) *Modem {
 	if f.conn, err = f.l.Accept(); err != nil {
 		f.t.Fatal(err)
 	}
-	id := f.expect(reqHello)
-	f.send(&pb.FromModem{Msg: &pb.FromModem_Welcome{Welcome: &pb.Welcome{
-		Version: 1, Modem: "fake 1.0", MaxPayload: maxPayload, QueueLimit: 4096,
-	}}})
+	id, field, hello := f.request()
+	if field != reqHello {
+		f.t.Fatalf("fake modem: request %d where Hello was expected", field)
+	}
+	f.hello = hello.GetHello()
+	if f.welcome == nil {
+		f.welcome = &pb.Welcome{Version: 1, Modem: "fake 1.0", QueueLimit: 4096}
+	}
+	f.welcome.MaxPayload = maxPayload
+	f.send(&pb.FromModem{Msg: &pb.FromModem_Welcome{Welcome: f.welcome}})
 	f.result(id, OK)
 	if id, field, msg := f.request(); field != reqConfigure || msg.GetConfigure().GetMyCall() != "W6AAA" {
 		f.t.Fatalf("configure: request %d, %v", field, msg)
@@ -184,7 +196,7 @@ func (f *fake) dial(m *Modem) *Conn {
 func TestOpenLearnsWhatTheModemIs(t *testing.T) {
 	f := newFake(t)
 	m := f.open(2048)
-	if w := m.Welcome(); w != (Welcome{1, "fake 1.0", 2048, 4096}) {
+	if w := m.Welcome(); w.Version != 1 || w.Modem != "fake 1.0" || w.MaxPayload != 2048 || w.QueueLimit != 4096 {
 		t.Errorf("welcome: %+v", w)
 	}
 	done := make(chan error, 1)
@@ -509,5 +521,180 @@ func TestLosingTheModemEndsACallInProgress(t *testing.T) {
 		}
 	case <-time.After(3 * time.Second):
 		t.Fatal("the call never returned")
+	}
+}
+
+// ---------------------------------------------------------------- version 2
+
+// two makes the fake a version 2 modem with three bandwidths.
+func (f *fake) two(heartbeatS uint32) *fake {
+	f.welcome = &pb.Welcome{
+		Version: 2, Modem: "fake 2.0", QueueLimit: 4096,
+		BandwidthsHz: []uint32{500, 2300, 2750}, HeartbeatS: heartbeatS, AuxCalls: 4, HostBuffer: 1 << 20,
+	}
+	return f
+}
+
+// quiet stops the client's own pings for a test that reads every request.
+func quiet(t *testing.T) {
+	was := Keepalive
+	Keepalive = 0
+	t.Cleanup(func() { Keepalive = was })
+}
+
+func TestAVersionTwoModemSaysWhatItCanDo(t *testing.T) {
+	quiet(t)
+	f := newFake(t).two(0)
+	m := f.open(2048)
+	if f.hello.GetVersion() != 2 || f.hello.GetKeepaliveS() != 0 {
+		t.Errorf("hello: %v", f.hello)
+	}
+	w := m.Welcome()
+	if w.Version != 2 || len(w.Bandwidths) != 3 || w.Bandwidths[2] != 2750 || w.AuxCalls != 4 || w.HostBuffer != 1<<20 {
+		t.Errorf("welcome: %+v", w)
+	}
+	done := make(chan error, 1)
+	go func() { done <- m.Ping() }()
+	f.ok(reqPing)
+	if err := <-done; err != nil {
+		t.Errorf("ping: %v", err)
+	}
+}
+
+func TestBandwidthIsAskedForAndTheAnswerReported(t *testing.T) {
+	quiet(t)
+	f := newFake(t).two(0)
+	m := f.open(2048)
+
+	done := make(chan error, 1)
+	go func() { done <- m.SetBandwidth(2300) }()
+	id, field, msg := f.request()
+	if field != reqConfigure || msg.GetConfigure().GetBandwidthHz() != 2300 || msg.GetConfigure().GetMyCall() != "" {
+		t.Fatalf("configure: %v", msg)
+	}
+	f.result(id, OK)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	// One call asks for less than the standing setting, and the modems settle on less still.
+	m.Bandwidth = 2300
+	m.CallAs = "TEST1"
+	got := make(chan net.Conn, 1)
+	go func() {
+		c, err := m.DialContext(context.Background(), "K7BBB")
+		if err != nil {
+			t.Errorf("dial: %v", err)
+		}
+		got <- c
+	}()
+	id, field, msg = f.request()
+	if field != reqConnect || msg.GetConnect().GetBandwidthHz() != 2300 || msg.GetConnect().GetCallAs() != "TEST1" {
+		t.Fatalf("connect: %v", msg)
+	}
+	f.result(id, OK)
+	f.send(&pb.FromModem{Msg: &pb.FromModem_Connected{Connected: &pb.Connected{Peer: "K7BBB", BandwidthHz: 500, Called: "TEST1"}}})
+	c := (<-got).(*Conn)
+	if c.Bandwidth() != 500 || c.LocalAddr().String() != "TEST1" {
+		t.Errorf("bandwidth %d, local %v", c.Bandwidth(), c.LocalAddr())
+	}
+}
+
+func TestACallToAnAuxiliaryCallSignSaysWhichWasCalled(t *testing.T) {
+	quiet(t)
+	f := newFake(t).two(0)
+	m := f.open(2048)
+
+	done := make(chan error, 1)
+	go func() { done <- m.SetAuxCalls("W6AAA-5", "TEST1") }()
+	id, field, msg := f.request()
+	if calls := msg.GetConfigure().GetAuxCalls().GetCalls(); field != reqConfigure || len(calls) != 2 || calls[1] != "TEST1" {
+		t.Fatalf("configure: %v", msg)
+	}
+	f.result(id, OK)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+
+	lis := make(chan net.Listener, 1)
+	go func() {
+		l, err := m.Listen()
+		if err != nil {
+			t.Errorf("listen: %v", err)
+		}
+		lis <- l
+	}()
+	f.ok(reqListen)
+	l := <-lis
+	f.send(&pb.FromModem{Msg: &pb.FromModem_Connected{Connected: &pb.Connected{Peer: "N0CCC", Incoming: true, BandwidthHz: 2300, Called: "TEST1"}}})
+	c, err := l.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.LocalAddr().String() != "TEST1" || c.RemoteAddr().String() != "N0CCC" {
+		t.Errorf("addresses: %v %v", c.LocalAddr(), c.RemoteAddr())
+	}
+
+	// Clearing them is a list that is there and empty, not a list left out.
+	go func() { done <- m.SetAuxCalls() }()
+	id, _, msg = f.request()
+	if a := msg.GetConfigure().GetAuxCalls(); a == nil || len(a.GetCalls()) != 0 {
+		t.Fatalf("clearing: %v", msg)
+	}
+	f.result(id, OK)
+	<-done
+}
+
+func TestAVersionOneModemIsNotAskedForWhatItLacks(t *testing.T) {
+	f := newFake(t)
+	m := f.open(2048)
+	var r *Refused
+	if err := m.SetBandwidth(500); !errors.As(err, &r) || r.Code != Unsupported {
+		t.Errorf("bandwidth: %v", err)
+	}
+	if err := m.SetAuxCalls("TEST1"); !errors.As(err, &r) || r.Code != Unsupported {
+		t.Errorf("aux calls: %v", err)
+	}
+	// Nothing was sent: the next thing the modem reads is the ping.
+	done := make(chan error, 1)
+	go func() { done <- m.Ping() }()
+	f.ok(reqListen)
+	<-done
+}
+
+func TestAnIdleClientKeepsItsPromiseToSaySomething(t *testing.T) {
+	was := Keepalive
+	Keepalive = time.Second
+	t.Cleanup(func() { Keepalive = was })
+	f := newFake(t).two(0)
+	f.open(2048)
+	if f.hello.GetKeepaliveS() != 1 {
+		t.Fatalf("hello: %v", f.hello)
+	}
+	start := time.Now()
+	for i := 0; i < 2; i++ {
+		f.ok(reqPing)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Errorf("two pings took %v where one a second was promised", d)
+	}
+}
+
+func TestAModemThatGoesSilentIsGivenUp(t *testing.T) {
+	quiet(t)
+	f := newFake(t).two(1)
+	m := f.open(2048)
+	c := f.dial(m)
+	// It promised something every second and now says nothing.
+	start := time.Now()
+	_, err := c.Read(make([]byte, 1))
+	if !errors.Is(err, ErrSilent) {
+		t.Errorf("read: %v", err)
+	}
+	if d := time.Since(start); d < 2*time.Second || d > 5*time.Second {
+		t.Errorf("given up after %v where three seconds were allowed", d)
+	}
+	if !errors.Is(m.Ping(), ErrSilent) {
+		t.Error("the connection outlived the modem")
 	}
 }
