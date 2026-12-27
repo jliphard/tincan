@@ -3,6 +3,7 @@ package tincan
 import (
 	"encoding/hex"
 	"testing"
+	"time"
 
 	pb "github.com/jliphard/tincan/tincanpb"
 )
@@ -17,11 +18,18 @@ func TestRequestsHaveTheExpectedBytes(t *testing.T) {
 		id   uint32
 		msg  *pb.ToModem
 	}{
-		{"0801120f0801120b6578616d706c6520312e30", 1, helloMsg("example 1.0")},
+		{"0801120f0802120b6578616d706c6520312e30", 1, helloMsg("example 1.0", 0)},
+		{"080112110802120b6578616d706c6520312e30180f", 1, helloMsg("example 1.0", 15*time.Second)},
+		{"08051a0320f403", 5, bandwidthMsg(500)},
+		{"08061a122a100a0757364141412d350a055445535431", 6, auxCallsMsg([]string{"W6AAA-5", "TEST1"})},
+		{"08071a022a00", 7, auxCallsMsg(nil)},
+		{"080b2a0a0a054b3742424218fc11", 11, connectMsg("K7BBB", 2300, "")},
+		{"080c2a110a054b3742424218fc1122055445535431", 12, connectMsg("K7BBB", 2300, "TEST1")},
+		{"08135200", 19, pingMsg()},
 		{"08041a070a055736414141", 4, configureMsg("W6AAA")},
 		{"080822020801", 8, listenMsg(true)},
 		{"08092200", 9, listenMsg(false)},
-		{"080a2a070a054b37424242", 10, connectMsg("K7BBB")},
+		{"080a2a070a054b37424242", 10, connectMsg("K7BBB", 0, "")},
 		{"080c32070a0568656c6c6f", 12, dataMsg([]byte("hello"))},
 		{"080f32070a0500ff800a00", 15, dataMsg([]byte{0, 255, 128, 10, 0})},
 		{"08103a00", 16, disconnectMsg()},
@@ -56,8 +64,20 @@ func TestEventsAreReadFromTheExpectedBytes(t *testing.T) {
 		return ev
 	}
 	if ev := read("0a1e08011213726174636865742d6d6f64656d20302e352e3018801020808001"); ev.kind != evWelcome ||
-		ev.welcome != (Welcome{1, "ratchet-modem 0.5.0", 2048, 16384}) {
+		ev.welcome.Version != 1 || ev.welcome.Modem != "ratchet-modem 0.5.0" || ev.welcome.MaxPayload != 2048 ||
+		ev.welcome.QueueLimit != 16384 || ev.welcome.Bandwidths != nil || ev.welcome.Heartbeat != 0 {
 		t.Errorf("welcome: %+v", ev.welcome)
+	}
+	if w := read("0a2b08021213726174636865742d6d6f64656d20302e362e30188010208080012a02ec0e300a38044080808002").welcome; w.Version != 2 ||
+		len(w.Bandwidths) != 1 || w.Bandwidths[0] != 1900 || w.Heartbeat != 10*time.Second || w.AuxCalls != 4 || w.HostBuffer != 4<<20 {
+		t.Errorf("version 2 welcome: %+v", w)
+	}
+	if w := read("0a0d080212016d2a06f403fc11be15").welcome; len(w.Bandwidths) != 3 || w.Bandwidths[1] != 2300 {
+		t.Errorf("three bandwidths: %+v", w)
+	}
+	if ev := read("22130a054b37424242100118ec0e22055445535431"); ev.kind != evConnected || ev.peer != "K7BBB" || !ev.incoming ||
+		ev.bandwidth != 1900 || ev.called != "TEST1" {
+		t.Errorf("version 2 connected: %+v", ev)
 	}
 	if ev := read("1218084d10011a126e6f2073657373696f6e206973206f70656e"); ev.kind != evResult ||
 		ev.result != (result{77, WrongState, "no session is open"}) {

@@ -39,6 +39,15 @@ What a session gives beyond `net.Conn`:
 - Cancelling the context given to `DialContext` takes the call back.
 - `Modem.Abort` ends a call or a session at once.
 
+From version 2 of the interface:
+
+- `Welcome().Bandwidths` lists what the modem can use. `SetBandwidth` sets the widest for calls made and answered, `Modem.Bandwidth` the widest for calls made, and a session's `Bandwidth` says what the two modems settled on.
+- `SetAuxCalls` gives further call signs to answer to. A session opened by a call to one of them has it as its `LocalAddr`.
+- Every call says who is calling. That is the station's own call sign unless `Modem.CallAs` is set, or `DialAs` names another for one call, as a host does that adds a suffix for one kind of session.
+- The client keeps the connection watched without being asked: it sends a `Ping` when it has been quiet for half of `Keepalive` (15 seconds unless changed before `Open`), and ends the connection with `ErrSilent` if the modem misses three of the heartbeats it promised.
+
+The client speaks version 2 and still works with a modem that speaks only version 1, where those three are refused or simply absent.
+
 ## Try it
 
 [Running it](SPEC.md#running-it) in the specification starts two Ratchet modems with a simulated ionosphere between them and sends a file each way.

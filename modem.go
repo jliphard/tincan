@@ -19,6 +19,8 @@ import (
 	"io"
 	"net"
 	"sync"
+	"sync/atomic"
+	"time"
 
 	pb "github.com/jliphard/tincan/tincanpb"
 )
@@ -61,6 +63,14 @@ type Modem struct {
 	OnLink  func(Link)
 	OnHeard func(Heard)
 
+	// Bandwidth, if not zero, is the widest bandwidth in Hz asked for on
+	// each call made, in place of the standing setting SetBandwidth makes.
+	Bandwidth uint32
+
+	// CallAs, if not empty, is the call sign calls are made as, in place of
+	// the station's own. It need not be one given to SetAuxCalls.
+	CallAs string
+
 	// Network is the name the sessions' addresses give for their network:
 	// what net.Addr's Network method returns. It is "tincan" unless set,
 	// before the first session, to the name of the modem or mode in use.
@@ -69,6 +79,8 @@ type Modem struct {
 	conn    net.Conn
 	myCall  string
 	welcome Welcome
+	heard   atomic.Int64 // when the modem last said anything, in Unix nanoseconds
+	said    atomic.Int64 // when this client last asked anything
 
 	// One request at a time: the modem answers in the order asked, and
 	// taking turns keeps "the next Result is mine" true.
@@ -91,6 +103,18 @@ type dialed struct {
 	err  error
 }
 
+// Keepalive is how often this client promises a version 2 modem it will say
+// something, sending a Ping when it has nothing else. The modem takes a host
+// silent for three times as long for lost and ends what it was doing for it,
+// so a host program that hangs does not leave a transmitter in a session.
+// Set it before Open; zero makes no promise.
+var Keepalive = 15 * time.Second
+
+// ErrSilent is why the connection ended when the modem stopped talking: it
+// promised in its Welcome to say something every so often, and three such
+// intervals passed with nothing.
+var ErrSilent = errors.New("tincan: the modem has gone silent")
+
 // Open connects to the modem at addr and sets the station's call sign.
 func Open(ctx context.Context, addr, myCall string) (*Modem, error) {
 	var d net.Dialer
@@ -105,12 +129,13 @@ func Open(ctx context.Context, addr, myCall string) (*Modem, error) {
 		done:     make(chan struct{}),
 		incoming: make(chan *Conn, 1),
 	}
+	m.heard.Store(time.Now().UnixNano())
 	// The modem's first two messages are its Welcome and the Result of Hello.
 	stop := context.AfterFunc(ctx, func() { c.Close() })
 	defer stop()
 	welcomed := make(chan Welcome, 1)
 	go m.read(welcomed)
-	if err := m.request(helloMsg("tincan-go")); err != nil {
+	if err := m.request(helloMsg("tincan-go", Keepalive)); err != nil {
 		m.fail(err)
 		return nil, err
 	}
@@ -120,8 +145,8 @@ func Open(ctx context.Context, addr, myCall string) (*Modem, error) {
 		m.fail(errors.New("tincan: the modem did not introduce itself"))
 		return nil, m.err
 	}
-	if m.welcome.Version != 1 {
-		err := fmt.Errorf("tincan: the modem speaks version %d of the interface and this client version 1", m.welcome.Version)
+	if v := m.welcome.Version; v < 1 || v > Version {
+		err := fmt.Errorf("tincan: the modem speaks version %d of the interface and this client versions 1 to %d", v, Version)
 		m.fail(err)
 		return nil, err
 	}
@@ -129,7 +154,64 @@ func Open(ctx context.Context, addr, myCall string) (*Modem, error) {
 		m.fail(err)
 		return nil, err
 	}
+	if m.welcome.Version >= 2 {
+		go m.watch(Keepalive, m.welcome.Heartbeat)
+	}
 	return m, nil
+}
+
+// watch keeps this client's promise to the modem and holds the modem to its
+// own: a Ping when nothing has been asked for a while, and the end of the
+// connection when the modem has said nothing for three of its heartbeats.
+func (m *Modem) watch(keepalive, heartbeat time.Duration) {
+	if keepalive <= 0 && heartbeat <= 0 {
+		return
+	}
+	every := time.Second
+	for _, d := range []time.Duration{keepalive / 4, heartbeat / 4} {
+		if d > 0 && d < every {
+			every = d
+		}
+	}
+	t := time.NewTicker(every)
+	defer t.Stop()
+	for {
+		select {
+		case <-m.done:
+			return
+		case now := <-t.C:
+			if heartbeat > 0 && now.Sub(time.Unix(0, m.heard.Load())) > 3*heartbeat {
+				m.fail(ErrSilent)
+				return
+			}
+			// Half the promised interval leaves room for a slow answer.
+			if keepalive > 0 && now.Sub(time.Unix(0, m.said.Load())) > keepalive/2 {
+				go m.request(pingMsg())
+			}
+		}
+	}
+}
+
+// SetBandwidth sets the widest bandwidth the modem may use, in Hz, for calls
+// made and calls answered: one of Welcome().Bandwidths. The modems may settle
+// on less, and a session's Bandwidth says what they settled on. A version 1
+// modem has no such setting and refuses.
+func (m *Modem) SetBandwidth(hz uint32) error {
+	if m.welcome.Version < 2 {
+		return &Refused{Unsupported, "the modem speaks version 1 of the interface, which has no bandwidth setting"}
+	}
+	return m.request(bandwidthMsg(hz))
+}
+
+// SetAuxCalls sets the further call signs the modem answers to, besides the
+// station's own: at most Welcome().AuxCalls of them. It replaces any set
+// before, and none clears them. A session opened by a call to one of them
+// has it as its LocalAddr.
+func (m *Modem) SetAuxCalls(calls ...string) error {
+	if m.welcome.Version < 2 {
+		return &Refused{Unsupported, "the modem speaks version 1 of the interface, which has no auxiliary call signs"}
+	}
+	return m.request(auxCallsMsg(calls))
 }
 
 // Welcome is what the modem said about itself.
@@ -144,6 +226,10 @@ func (m *Modem) Status() Status {
 
 // Ping asks the modem something harmless and waits for the answer.
 func (m *Modem) Ping() error {
+	if m.welcome.Version >= 2 {
+		return m.request(pingMsg())
+	}
+	// Version 1 has no Ping: say again whether to listen, which changes nothing.
 	m.mu.Lock()
 	on := m.listening
 	m.mu.Unlock()
@@ -213,6 +299,7 @@ func (m *Modem) request(msg *pb.ToModem) error {
 	if err != nil {
 		return err
 	}
+	m.said.Store(time.Now().UnixNano())
 	if _, err := m.conn.Write(out); err != nil {
 		m.fail(err)
 		return err
@@ -247,6 +334,7 @@ func (m *Modem) read(welcomed chan<- Welcome) {
 			m.fail(err)
 			return
 		}
+		m.heard.Store(time.Now().UnixNano())
 		switch ev.kind {
 		case evWelcome:
 			select {
@@ -260,7 +348,7 @@ func (m *Modem) read(welcomed chan<- Welcome) {
 			m.status = ev.status
 			m.mu.Unlock()
 		case evConnected:
-			m.connected(ev.peer, ev.incoming)
+			m.connected(ev)
 		case evData:
 			if s := m.session(); s != nil {
 				s.deliver(ev.data)
@@ -289,8 +377,9 @@ func (m *Modem) session() *Conn {
 	return m.sess
 }
 
-func (m *Modem) connected(peer string, incoming bool) {
-	s := newConn(m, peer)
+func (m *Modem) connected(ev event) {
+	s := newConn(m, ev.peer)
+	s.bandwidth, s.called = ev.bandwidth, ev.called
 	m.mu.Lock()
 	m.sess = s
 	dial := m.dial
@@ -328,6 +417,27 @@ func (m *Modem) disconnected(e Ended) {
 // the other station has answered, or with a *CallError when the modem has
 // given up. Cancelling ctx takes the call back.
 func (m *Modem) DialContext(ctx context.Context, call string) (net.Conn, error) {
+	return m.DialAs(ctx, m.CallAs, call)
+}
+
+// DialAs is DialContext under the call sign as, for this call alone: the
+// station's own with a suffix, say. Empty means CallAs, or failing that the
+// station's own. A version 2 modem is told on every call who is calling; a
+// version 1 modem has no way to be told and calls as the station's own, so
+// asking it for anything else is refused.
+func (m *Modem) DialAs(ctx context.Context, as, call string) (net.Conn, error) {
+	if as == "" {
+		as = m.CallAs
+	}
+	if as == "" {
+		as = m.myCall
+	}
+	if m.welcome.Version < 2 {
+		if as != m.myCall {
+			return nil, &Refused{Unsupported, "the modem speaks version 1 of the interface, which calls only as the station's own call sign"}
+		}
+		as = ""
+	}
 	m.mu.Lock()
 	if m.err != nil {
 		m.mu.Unlock()
@@ -341,7 +451,7 @@ func (m *Modem) DialContext(ctx context.Context, call string) (net.Conn, error) 
 	m.dial = wait
 	m.mu.Unlock()
 
-	if err := m.request(connectMsg(call)); err != nil {
+	if err := m.request(connectMsg(call, m.Bandwidth, as)); err != nil {
 		m.mu.Lock()
 		if m.dial == wait {
 			m.dial = nil

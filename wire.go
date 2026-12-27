@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"time"
 
 	"google.golang.org/protobuf/proto"
 
@@ -21,6 +22,11 @@ const (
 	magic0 = 0xD7
 	magic1 = 0x52
 )
+
+// Version is the highest version of the interface this client speaks. It
+// also works with a modem that speaks only version 1, without what version 2
+// added: bandwidth, auxiliary call signs and the watch on the connection.
+const Version = 2
 
 // ErrorCode is why the modem refused a request.
 type ErrorCode uint32
@@ -92,6 +98,11 @@ type Welcome struct {
 	Modem      string
 	MaxPayload uint32
 	QueueLimit uint32
+	// From version 2 of the interface; zero or empty from an older modem.
+	Bandwidths []uint32      // Hz, narrowest first
+	Heartbeat  time.Duration // the modem says something at least this often
+	AuxCalls   uint32        // auxiliary call signs it will take
+	HostBuffer uint32        // bytes it holds for a host that is not reading
 }
 
 // Status is the modem's state, sent whenever it changes.
@@ -154,6 +165,8 @@ type event struct {
 	status    Status
 	peer      string // connected
 	incoming  bool   // connected
+	bandwidth uint32 // connected
+	called    string // connected
 	data      []byte
 	accepted  uint64 // progress
 	delivered uint64 // progress
@@ -165,20 +178,34 @@ type event struct {
 
 // Requests. Each returns a ToModem without its id, which frame fills in.
 
-func helloMsg(client string) *pb.ToModem {
-	return &pb.ToModem{Msg: &pb.ToModem_Hello{Hello: &pb.Hello{Version: 1, Client: client}}}
+func helloMsg(client string, keepalive time.Duration) *pb.ToModem {
+	return &pb.ToModem{Msg: &pb.ToModem_Hello{Hello: &pb.Hello{
+		Version: Version, Client: client, KeepaliveS: uint32(keepalive / time.Second),
+	}}}
 }
 
 func configureMsg(myCall string) *pb.ToModem {
 	return &pb.ToModem{Msg: &pb.ToModem_Configure{Configure: &pb.Configure{MyCall: myCall}}}
 }
 
+func bandwidthMsg(hz uint32) *pb.ToModem {
+	return &pb.ToModem{Msg: &pb.ToModem_Configure{Configure: &pb.Configure{BandwidthHz: hz}}}
+}
+
+func auxCallsMsg(calls []string) *pb.ToModem {
+	return &pb.ToModem{Msg: &pb.ToModem_Configure{Configure: &pb.Configure{AuxCalls: &pb.AuxCalls{Calls: calls}}}}
+}
+
+func pingMsg() *pb.ToModem {
+	return &pb.ToModem{Msg: &pb.ToModem_Ping{Ping: &pb.Ping{}}}
+}
+
 func listenMsg(on bool) *pb.ToModem {
 	return &pb.ToModem{Msg: &pb.ToModem_Listen{Listen: &pb.Listen{Enabled: on}}}
 }
 
-func connectMsg(to string) *pb.ToModem {
-	return &pb.ToModem{Msg: &pb.ToModem_Connect{Connect: &pb.Connect{To: to}}}
+func connectMsg(to string, bandwidth uint32, callAs string) *pb.ToModem {
+	return &pb.ToModem{Msg: &pb.ToModem_Connect{Connect: &pb.Connect{To: to, BandwidthHz: bandwidth, CallAs: callAs}}}
 }
 
 func dataMsg(p []byte) *pb.ToModem {
@@ -229,7 +256,11 @@ func decode(body []byte) (event, error) {
 	case *pb.FromModem_Welcome:
 		ev.kind = evWelcome
 		w := x.Welcome
-		ev.welcome = Welcome{w.GetVersion(), w.GetModem(), w.GetMaxPayload(), w.GetQueueLimit()}
+		ev.welcome = Welcome{
+			Version: w.GetVersion(), Modem: w.GetModem(), MaxPayload: w.GetMaxPayload(), QueueLimit: w.GetQueueLimit(),
+			Bandwidths: w.GetBandwidthsHz(), Heartbeat: time.Duration(w.GetHeartbeatS()) * time.Second,
+			AuxCalls: w.GetAuxCalls(), HostBuffer: w.GetHostBuffer(),
+		}
 	case *pb.FromModem_Result:
 		ev.kind = evResult
 		r := x.Result
@@ -241,6 +272,7 @@ func decode(body []byte) (event, error) {
 	case *pb.FromModem_Connected:
 		ev.kind = evConnected
 		ev.peer, ev.incoming = x.Connected.GetPeer(), x.Connected.GetIncoming()
+		ev.bandwidth, ev.called = x.Connected.GetBandwidthHz(), x.Connected.GetCalled()
 	case *pb.FromModem_Data:
 		ev.kind = evData
 		ev.data = x.Data.GetPayload()

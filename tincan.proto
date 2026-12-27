@@ -1,5 +1,13 @@
-// Tincan, version 1: one connection between a host program and a radio modem.
-// Still open to change while the version is below 1.0 of the repository.
+// Tincan, interface version 2: one connection between a host program and a
+// radio modem. Still open to change while the repository is below 1.0.
+//
+// Version 2 adds bandwidth, auxiliary call signs, Ping, and the two promises
+// of liveness (Hello.keepalive_s, Welcome.heartbeat_s). Everything it adds is
+// a new field or a new message, so a version 1 peer reads a version 2 message
+// and skips what it does not know; Hello and Welcome settle which version a
+// connection uses, and nothing of version 2 may be sent on a version 1
+// connection. The package name stays tincan.v1: it names the schema's line,
+// not the interface version.
 //
 // One connection, one ordered stream of messages in each direction. The host
 // sends ToModem messages; the modem sends FromModem messages. Each message is
@@ -28,21 +36,29 @@ message ToModem {
     Disconnect disconnect = 7;
     Abort abort = 8;
     Identify identify = 9;
+    Ping ping = 10;              // version 2
   }
 }
 
 // Must be the first message. The modem answers with Welcome, then a Result.
 message Hello {
-  // Highest interface version the host speaks. This file is version 1.
+  // Highest interface version the host speaks. This file is version 2.
   uint32 version = 1;
   // Name and version of the host program, for the modem's log.
   string client = 2;
+  // Version 2. The host's promise to send something at least this often, in
+  // seconds: a Ping if it has nothing else to say. A modem that then hears
+  // nothing for three times as long takes the host for lost, exactly as if
+  // the connection had closed. Zero is no promise, and the modem waits
+  // forever. 1 to 300 otherwise.
+  uint32 keepalive_s = 3;
 }
 
 // Settings. May be sent again at any time outside a session; a field left
 // empty or zero keeps its current value.
 message Configure {
-  // This station's call sign: 3 to 10 characters from A-Z, 0-9, '/' and '-'.
+  // This station's call sign. Like every call sign in this file it is 3 to 10
+  // characters from A-Z, 0-9, '/' and '-', counting any suffix such as -T.
   string my_call = 1;
   // Milliseconds between Transmit{on} and the first audio, to let the host
   // key the transmitter. Default 50, at most 1000.
@@ -50,6 +66,19 @@ message Configure {
   // Seconds without hearing the other station before a session is given up.
   // Default 120; 10 to 3600.
   uint32 link_timeout_s = 3;
+  // Version 2. The widest bandwidth to use, in Hz, for calls made and calls
+  // answered: one of Welcome.bandwidths_hz. A standing setting, because a
+  // listener needs it before anyone calls. The modems may settle on less;
+  // Connected says what they settled on.
+  uint32 bandwidth_hz = 4;
+  // Version 2. Further call signs this station answers to, besides my_call.
+  // Present, it replaces the whole list, and an empty list clears it;
+  // absent, the list stays as it is. At most Welcome.aux_calls of them.
+  AuxCalls aux_calls = 5;
+}
+
+message AuxCalls {
+  repeated string calls = 1;
 }
 
 // Answer incoming calls addressed to my_call, or stop answering them.
@@ -63,6 +92,15 @@ message Connect {
   string to = 1;
   // Calls to make before giving up; 0 means the modem's default (10). At most 100.
   uint32 tries = 2;
+  // Version 2. The widest bandwidth for this call alone, in Hz; zero means
+  // the standing setting.
+  uint32 bandwidth_hz = 3;
+  // Version 2, where it is required: the call sign to call as, so that every
+  // call names both stations. Usually my_call, but any call sign the station
+  // may use, such as one with a suffix for one kind of session; it need not
+  // be an auxiliary call sign, which is about calls answered. At most 10
+  // characters with its suffix, like any call sign. Connected.called repeats it.
+  string call_as = 4;
 }
 
 // Bytes for the other station. Allowed only while a session is open. The
@@ -80,6 +118,11 @@ message Abort {}
 
 // Transmit an identification frame at the next opportunity.
 message Identify {}
+
+// Version 2. Nothing, answered with a Result like any request, in any state.
+// It is how a host with nothing to say keeps its keepalive promise, and how
+// it asks whether the modem is still there.
+message Ping {}
 
 // -------------------------------------------------------------- from modem
 
@@ -107,6 +150,20 @@ message Welcome {
   uint32 max_payload = 3;
   // Bytes the modem will hold that are not yet delivered.
   uint32 queue_limit = 4;
+  // Version 2. The bandwidths the modem can use, in Hz, narrowest first, as
+  // the modem names them. A modem with one bandwidth lists that one.
+  repeated uint32 bandwidths_hz = 5;
+  // Version 2. The modem's promise to send something at least this often, in
+  // seconds: its Status again if nothing else. A host that hears nothing for
+  // three times as long may take the modem for lost and close. Zero is no
+  // promise.
+  uint32 heartbeat_s = 6;
+  // Version 2. How many auxiliary call signs Configure may set. Zero: none.
+  uint32 aux_calls = 7;
+  // Version 2. Bytes of messages the modem will hold for a host that is not
+  // reading. Past this it closes the connection and ends what it was doing
+  // for the host, as if the host had closed. Zero: not stated.
+  uint32 host_buffer = 8;
 }
 
 message Result {
@@ -150,6 +207,13 @@ message Connected {
   string peer = 1;
   // True when the other station called us.
   bool incoming = 2;
+  // Version 2. The bandwidth the two modems settled on, in Hz. It can be
+  // narrower than was asked for.
+  uint32 bandwidth_hz = 3;
+  // Version 2. The call sign this station has in the session. For a call
+  // answered, the one the other station called: my_call or an auxiliary call
+  // sign. For a call made, the one it was made as.
+  string called = 4;
 }
 
 // How far the host's bytes have got in this session. Both counts start at

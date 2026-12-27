@@ -1,5 +1,13 @@
-// Tincan, version 1: one connection between a host program and a radio modem.
-// Still open to change while the version is below 1.0 of the repository.
+// Tincan, interface version 2: one connection between a host program and a
+// radio modem. Still open to change while the repository is below 1.0.
+//
+// Version 2 adds bandwidth, auxiliary call signs, Ping, and the two promises
+// of liveness (Hello.keepalive_s, Welcome.heartbeat_s). Everything it adds is
+// a new field or a new message, so a version 1 peer reads a version 2 message
+// and skips what it does not know; Hello and Welcome settle which version a
+// connection uses, and nothing of version 2 may be sent on a version 1
+// connection. The package name stays tincan.v1: it names the schema's line,
+// not the interface version.
 //
 // One connection, one ordered stream of messages in each direction. The host
 // sends ToModem messages; the modem sends FromModem messages. Each message is
@@ -86,7 +94,7 @@ func (x Result_Error) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Result_Error.Descriptor instead.
 func (Result_Error) EnumDescriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{11, 0}
+	return file_tincan_proto_rawDescGZIP(), []int{13, 0}
 }
 
 type Status_State int32
@@ -138,7 +146,7 @@ func (x Status_State) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Status_State.Descriptor instead.
 func (Status_State) EnumDescriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{12, 0}
+	return file_tincan_proto_rawDescGZIP(), []int{14, 0}
 }
 
 type Disconnected_Reason int32
@@ -196,7 +204,7 @@ func (x Disconnected_Reason) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use Disconnected_Reason.Descriptor instead.
 func (Disconnected_Reason) EnumDescriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{15, 0}
+	return file_tincan_proto_rawDescGZIP(), []int{17, 0}
 }
 
 type ToModem struct {
@@ -214,6 +222,7 @@ type ToModem struct {
 	//	*ToModem_Disconnect
 	//	*ToModem_Abort
 	//	*ToModem_Identify
+	//	*ToModem_Ping
 	Msg           isToModem_Msg `protobuf_oneof:"msg"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
@@ -335,6 +344,15 @@ func (x *ToModem) GetIdentify() *Identify {
 	return nil
 }
 
+func (x *ToModem) GetPing() *Ping {
+	if x != nil {
+		if x, ok := x.Msg.(*ToModem_Ping); ok {
+			return x.Ping
+		}
+	}
+	return nil
+}
+
 type isToModem_Msg interface {
 	isToModem_Msg()
 }
@@ -371,6 +389,10 @@ type ToModem_Identify struct {
 	Identify *Identify `protobuf:"bytes,9,opt,name=identify,proto3,oneof"`
 }
 
+type ToModem_Ping struct {
+	Ping *Ping `protobuf:"bytes,10,opt,name=ping,proto3,oneof"` // version 2
+}
+
 func (*ToModem_Hello) isToModem_Msg() {}
 
 func (*ToModem_Configure) isToModem_Msg() {}
@@ -387,13 +409,21 @@ func (*ToModem_Abort) isToModem_Msg() {}
 
 func (*ToModem_Identify) isToModem_Msg() {}
 
+func (*ToModem_Ping) isToModem_Msg() {}
+
 // Must be the first message. The modem answers with Welcome, then a Result.
 type Hello struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// Highest interface version the host speaks. This file is version 1.
+	// Highest interface version the host speaks. This file is version 2.
 	Version uint32 `protobuf:"varint,1,opt,name=version,proto3" json:"version,omitempty"`
 	// Name and version of the host program, for the modem's log.
-	Client        string `protobuf:"bytes,2,opt,name=client,proto3" json:"client,omitempty"`
+	Client string `protobuf:"bytes,2,opt,name=client,proto3" json:"client,omitempty"`
+	// Version 2. The host's promise to send something at least this often, in
+	// seconds: a Ping if it has nothing else to say. A modem that then hears
+	// nothing for three times as long takes the host for lost, exactly as if
+	// the connection had closed. Zero is no promise, and the modem waits
+	// forever. 1 to 300 otherwise.
+	KeepaliveS    uint32 `protobuf:"varint,3,opt,name=keepalive_s,json=keepaliveS,proto3" json:"keepalive_s,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -442,18 +472,35 @@ func (x *Hello) GetClient() string {
 	return ""
 }
 
+func (x *Hello) GetKeepaliveS() uint32 {
+	if x != nil {
+		return x.KeepaliveS
+	}
+	return 0
+}
+
 // Settings. May be sent again at any time outside a session; a field left
 // empty or zero keeps its current value.
 type Configure struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
-	// This station's call sign: 3 to 10 characters from A-Z, 0-9, '/' and '-'.
+	// This station's call sign. Like every call sign in this file it is 3 to 10
+	// characters from A-Z, 0-9, '/' and '-', counting any suffix such as -T.
 	MyCall string `protobuf:"bytes,1,opt,name=my_call,json=myCall,proto3" json:"my_call,omitempty"`
 	// Milliseconds between Transmit{on} and the first audio, to let the host
 	// key the transmitter. Default 50, at most 1000.
 	KeyLeadMs uint32 `protobuf:"varint,2,opt,name=key_lead_ms,json=keyLeadMs,proto3" json:"key_lead_ms,omitempty"`
 	// Seconds without hearing the other station before a session is given up.
 	// Default 120; 10 to 3600.
-	LinkTimeoutS  uint32 `protobuf:"varint,3,opt,name=link_timeout_s,json=linkTimeoutS,proto3" json:"link_timeout_s,omitempty"`
+	LinkTimeoutS uint32 `protobuf:"varint,3,opt,name=link_timeout_s,json=linkTimeoutS,proto3" json:"link_timeout_s,omitempty"`
+	// Version 2. The widest bandwidth to use, in Hz, for calls made and calls
+	// answered: one of Welcome.bandwidths_hz. A standing setting, because a
+	// listener needs it before anyone calls. The modems may settle on less;
+	// Connected says what they settled on.
+	BandwidthHz uint32 `protobuf:"varint,4,opt,name=bandwidth_hz,json=bandwidthHz,proto3" json:"bandwidth_hz,omitempty"`
+	// Version 2. Further call signs this station answers to, besides my_call.
+	// Present, it replaces the whole list, and an empty list clears it;
+	// absent, the list stays as it is. At most Welcome.aux_calls of them.
+	AuxCalls      *AuxCalls `protobuf:"bytes,5,opt,name=aux_calls,json=auxCalls,proto3" json:"aux_calls,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -509,6 +556,64 @@ func (x *Configure) GetLinkTimeoutS() uint32 {
 	return 0
 }
 
+func (x *Configure) GetBandwidthHz() uint32 {
+	if x != nil {
+		return x.BandwidthHz
+	}
+	return 0
+}
+
+func (x *Configure) GetAuxCalls() *AuxCalls {
+	if x != nil {
+		return x.AuxCalls
+	}
+	return nil
+}
+
+type AuxCalls struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Calls         []string               `protobuf:"bytes,1,rep,name=calls,proto3" json:"calls,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *AuxCalls) Reset() {
+	*x = AuxCalls{}
+	mi := &file_tincan_proto_msgTypes[3]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *AuxCalls) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*AuxCalls) ProtoMessage() {}
+
+func (x *AuxCalls) ProtoReflect() protoreflect.Message {
+	mi := &file_tincan_proto_msgTypes[3]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use AuxCalls.ProtoReflect.Descriptor instead.
+func (*AuxCalls) Descriptor() ([]byte, []int) {
+	return file_tincan_proto_rawDescGZIP(), []int{3}
+}
+
+func (x *AuxCalls) GetCalls() []string {
+	if x != nil {
+		return x.Calls
+	}
+	return nil
+}
+
 // Answer incoming calls addressed to my_call, or stop answering them.
 // A new connection starts with this off.
 type Listen struct {
@@ -520,7 +625,7 @@ type Listen struct {
 
 func (x *Listen) Reset() {
 	*x = Listen{}
-	mi := &file_tincan_proto_msgTypes[3]
+	mi := &file_tincan_proto_msgTypes[4]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -532,7 +637,7 @@ func (x *Listen) String() string {
 func (*Listen) ProtoMessage() {}
 
 func (x *Listen) ProtoReflect() protoreflect.Message {
-	mi := &file_tincan_proto_msgTypes[3]
+	mi := &file_tincan_proto_msgTypes[4]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -545,7 +650,7 @@ func (x *Listen) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Listen.ProtoReflect.Descriptor instead.
 func (*Listen) Descriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{3}
+	return file_tincan_proto_rawDescGZIP(), []int{4}
 }
 
 func (x *Listen) GetEnabled() bool {
@@ -560,14 +665,23 @@ type Connect struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	To    string                 `protobuf:"bytes,1,opt,name=to,proto3" json:"to,omitempty"`
 	// Calls to make before giving up; 0 means the modem's default (10). At most 100.
-	Tries         uint32 `protobuf:"varint,2,opt,name=tries,proto3" json:"tries,omitempty"`
+	Tries uint32 `protobuf:"varint,2,opt,name=tries,proto3" json:"tries,omitempty"`
+	// Version 2. The widest bandwidth for this call alone, in Hz; zero means
+	// the standing setting.
+	BandwidthHz uint32 `protobuf:"varint,3,opt,name=bandwidth_hz,json=bandwidthHz,proto3" json:"bandwidth_hz,omitempty"`
+	// Version 2, where it is required: the call sign to call as, so that every
+	// call names both stations. Usually my_call, but any call sign the station
+	// may use, such as one with a suffix for one kind of session; it need not
+	// be an auxiliary call sign, which is about calls answered. At most 10
+	// characters with its suffix, like any call sign. Connected.called repeats it.
+	CallAs        string `protobuf:"bytes,4,opt,name=call_as,json=callAs,proto3" json:"call_as,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Connect) Reset() {
 	*x = Connect{}
-	mi := &file_tincan_proto_msgTypes[4]
+	mi := &file_tincan_proto_msgTypes[5]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -579,7 +693,7 @@ func (x *Connect) String() string {
 func (*Connect) ProtoMessage() {}
 
 func (x *Connect) ProtoReflect() protoreflect.Message {
-	mi := &file_tincan_proto_msgTypes[4]
+	mi := &file_tincan_proto_msgTypes[5]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -592,7 +706,7 @@ func (x *Connect) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Connect.ProtoReflect.Descriptor instead.
 func (*Connect) Descriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{4}
+	return file_tincan_proto_rawDescGZIP(), []int{5}
 }
 
 func (x *Connect) GetTo() string {
@@ -609,6 +723,20 @@ func (x *Connect) GetTries() uint32 {
 	return 0
 }
 
+func (x *Connect) GetBandwidthHz() uint32 {
+	if x != nil {
+		return x.BandwidthHz
+	}
+	return 0
+}
+
+func (x *Connect) GetCallAs() string {
+	if x != nil {
+		return x.CallAs
+	}
+	return ""
+}
+
 // Bytes for the other station. Allowed only while a session is open. The
 // modem accepts the whole payload or none of it (Result QUEUE_FULL).
 type Data struct {
@@ -620,7 +748,7 @@ type Data struct {
 
 func (x *Data) Reset() {
 	*x = Data{}
-	mi := &file_tincan_proto_msgTypes[5]
+	mi := &file_tincan_proto_msgTypes[6]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -632,7 +760,7 @@ func (x *Data) String() string {
 func (*Data) ProtoMessage() {}
 
 func (x *Data) ProtoReflect() protoreflect.Message {
-	mi := &file_tincan_proto_msgTypes[5]
+	mi := &file_tincan_proto_msgTypes[6]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -645,7 +773,7 @@ func (x *Data) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Data.ProtoReflect.Descriptor instead.
 func (*Data) Descriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{5}
+	return file_tincan_proto_rawDescGZIP(), []int{6}
 }
 
 func (x *Data) GetPayload() []byte {
@@ -664,7 +792,7 @@ type Disconnect struct {
 
 func (x *Disconnect) Reset() {
 	*x = Disconnect{}
-	mi := &file_tincan_proto_msgTypes[6]
+	mi := &file_tincan_proto_msgTypes[7]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -676,7 +804,7 @@ func (x *Disconnect) String() string {
 func (*Disconnect) ProtoMessage() {}
 
 func (x *Disconnect) ProtoReflect() protoreflect.Message {
-	mi := &file_tincan_proto_msgTypes[6]
+	mi := &file_tincan_proto_msgTypes[7]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -689,7 +817,7 @@ func (x *Disconnect) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Disconnect.ProtoReflect.Descriptor instead.
 func (*Disconnect) Descriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{6}
+	return file_tincan_proto_rawDescGZIP(), []int{7}
 }
 
 // Close the session now. Bytes not yet delivered are dropped and counted in
@@ -702,7 +830,7 @@ type Abort struct {
 
 func (x *Abort) Reset() {
 	*x = Abort{}
-	mi := &file_tincan_proto_msgTypes[7]
+	mi := &file_tincan_proto_msgTypes[8]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -714,7 +842,7 @@ func (x *Abort) String() string {
 func (*Abort) ProtoMessage() {}
 
 func (x *Abort) ProtoReflect() protoreflect.Message {
-	mi := &file_tincan_proto_msgTypes[7]
+	mi := &file_tincan_proto_msgTypes[8]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -727,7 +855,7 @@ func (x *Abort) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Abort.ProtoReflect.Descriptor instead.
 func (*Abort) Descriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{7}
+	return file_tincan_proto_rawDescGZIP(), []int{8}
 }
 
 // Transmit an identification frame at the next opportunity.
@@ -739,7 +867,7 @@ type Identify struct {
 
 func (x *Identify) Reset() {
 	*x = Identify{}
-	mi := &file_tincan_proto_msgTypes[8]
+	mi := &file_tincan_proto_msgTypes[9]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -751,7 +879,7 @@ func (x *Identify) String() string {
 func (*Identify) ProtoMessage() {}
 
 func (x *Identify) ProtoReflect() protoreflect.Message {
-	mi := &file_tincan_proto_msgTypes[8]
+	mi := &file_tincan_proto_msgTypes[9]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -764,7 +892,46 @@ func (x *Identify) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Identify.ProtoReflect.Descriptor instead.
 func (*Identify) Descriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{8}
+	return file_tincan_proto_rawDescGZIP(), []int{9}
+}
+
+// Version 2. Nothing, answered with a Result like any request, in any state.
+// It is how a host with nothing to say keeps its keepalive promise, and how
+// it asks whether the modem is still there.
+type Ping struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *Ping) Reset() {
+	*x = Ping{}
+	mi := &file_tincan_proto_msgTypes[10]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *Ping) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*Ping) ProtoMessage() {}
+
+func (x *Ping) ProtoReflect() protoreflect.Message {
+	mi := &file_tincan_proto_msgTypes[10]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use Ping.ProtoReflect.Descriptor instead.
+func (*Ping) Descriptor() ([]byte, []int) {
+	return file_tincan_proto_rawDescGZIP(), []int{10}
 }
 
 type FromModem struct {
@@ -788,7 +955,7 @@ type FromModem struct {
 
 func (x *FromModem) Reset() {
 	*x = FromModem{}
-	mi := &file_tincan_proto_msgTypes[9]
+	mi := &file_tincan_proto_msgTypes[11]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -800,7 +967,7 @@ func (x *FromModem) String() string {
 func (*FromModem) ProtoMessage() {}
 
 func (x *FromModem) ProtoReflect() protoreflect.Message {
-	mi := &file_tincan_proto_msgTypes[9]
+	mi := &file_tincan_proto_msgTypes[11]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -813,7 +980,7 @@ func (x *FromModem) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use FromModem.ProtoReflect.Descriptor instead.
 func (*FromModem) Descriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{9}
+	return file_tincan_proto_rawDescGZIP(), []int{11}
 }
 
 func (x *FromModem) GetMsg() isFromModem_Msg {
@@ -986,14 +1153,28 @@ type Welcome struct {
 	// Largest Data payload the modem accepts, in bytes.
 	MaxPayload uint32 `protobuf:"varint,3,opt,name=max_payload,json=maxPayload,proto3" json:"max_payload,omitempty"`
 	// Bytes the modem will hold that are not yet delivered.
-	QueueLimit    uint32 `protobuf:"varint,4,opt,name=queue_limit,json=queueLimit,proto3" json:"queue_limit,omitempty"`
+	QueueLimit uint32 `protobuf:"varint,4,opt,name=queue_limit,json=queueLimit,proto3" json:"queue_limit,omitempty"`
+	// Version 2. The bandwidths the modem can use, in Hz, narrowest first, as
+	// the modem names them. A modem with one bandwidth lists that one.
+	BandwidthsHz []uint32 `protobuf:"varint,5,rep,packed,name=bandwidths_hz,json=bandwidthsHz,proto3" json:"bandwidths_hz,omitempty"`
+	// Version 2. The modem's promise to send something at least this often, in
+	// seconds: its Status again if nothing else. A host that hears nothing for
+	// three times as long may take the modem for lost and close. Zero is no
+	// promise.
+	HeartbeatS uint32 `protobuf:"varint,6,opt,name=heartbeat_s,json=heartbeatS,proto3" json:"heartbeat_s,omitempty"`
+	// Version 2. How many auxiliary call signs Configure may set. Zero: none.
+	AuxCalls uint32 `protobuf:"varint,7,opt,name=aux_calls,json=auxCalls,proto3" json:"aux_calls,omitempty"`
+	// Version 2. Bytes of messages the modem will hold for a host that is not
+	// reading. Past this it closes the connection and ends what it was doing
+	// for the host, as if the host had closed. Zero: not stated.
+	HostBuffer    uint32 `protobuf:"varint,8,opt,name=host_buffer,json=hostBuffer,proto3" json:"host_buffer,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Welcome) Reset() {
 	*x = Welcome{}
-	mi := &file_tincan_proto_msgTypes[10]
+	mi := &file_tincan_proto_msgTypes[12]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1005,7 +1186,7 @@ func (x *Welcome) String() string {
 func (*Welcome) ProtoMessage() {}
 
 func (x *Welcome) ProtoReflect() protoreflect.Message {
-	mi := &file_tincan_proto_msgTypes[10]
+	mi := &file_tincan_proto_msgTypes[12]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1018,7 +1199,7 @@ func (x *Welcome) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Welcome.ProtoReflect.Descriptor instead.
 func (*Welcome) Descriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{10}
+	return file_tincan_proto_rawDescGZIP(), []int{12}
 }
 
 func (x *Welcome) GetVersion() uint32 {
@@ -1049,6 +1230,34 @@ func (x *Welcome) GetQueueLimit() uint32 {
 	return 0
 }
 
+func (x *Welcome) GetBandwidthsHz() []uint32 {
+	if x != nil {
+		return x.BandwidthsHz
+	}
+	return nil
+}
+
+func (x *Welcome) GetHeartbeatS() uint32 {
+	if x != nil {
+		return x.HeartbeatS
+	}
+	return 0
+}
+
+func (x *Welcome) GetAuxCalls() uint32 {
+	if x != nil {
+		return x.AuxCalls
+	}
+	return 0
+}
+
+func (x *Welcome) GetHostBuffer() uint32 {
+	if x != nil {
+		return x.HostBuffer
+	}
+	return 0
+}
+
 type Result struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	// The id of the ToModem message this answers.
@@ -1062,7 +1271,7 @@ type Result struct {
 
 func (x *Result) Reset() {
 	*x = Result{}
-	mi := &file_tincan_proto_msgTypes[11]
+	mi := &file_tincan_proto_msgTypes[13]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1074,7 +1283,7 @@ func (x *Result) String() string {
 func (*Result) ProtoMessage() {}
 
 func (x *Result) ProtoReflect() protoreflect.Message {
-	mi := &file_tincan_proto_msgTypes[11]
+	mi := &file_tincan_proto_msgTypes[13]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1087,7 +1296,7 @@ func (x *Result) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Result.ProtoReflect.Descriptor instead.
 func (*Result) Descriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{11}
+	return file_tincan_proto_rawDescGZIP(), []int{13}
 }
 
 func (x *Result) GetId() uint32 {
@@ -1124,7 +1333,7 @@ type Status struct {
 
 func (x *Status) Reset() {
 	*x = Status{}
-	mi := &file_tincan_proto_msgTypes[12]
+	mi := &file_tincan_proto_msgTypes[14]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1136,7 +1345,7 @@ func (x *Status) String() string {
 func (*Status) ProtoMessage() {}
 
 func (x *Status) ProtoReflect() protoreflect.Message {
-	mi := &file_tincan_proto_msgTypes[12]
+	mi := &file_tincan_proto_msgTypes[14]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1149,7 +1358,7 @@ func (x *Status) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Status.ProtoReflect.Descriptor instead.
 func (*Status) Descriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{12}
+	return file_tincan_proto_rawDescGZIP(), []int{14}
 }
 
 func (x *Status) GetState() Status_State {
@@ -1178,14 +1387,21 @@ type Connected struct {
 	state protoimpl.MessageState `protogen:"open.v1"`
 	Peer  string                 `protobuf:"bytes,1,opt,name=peer,proto3" json:"peer,omitempty"`
 	// True when the other station called us.
-	Incoming      bool `protobuf:"varint,2,opt,name=incoming,proto3" json:"incoming,omitempty"`
+	Incoming bool `protobuf:"varint,2,opt,name=incoming,proto3" json:"incoming,omitempty"`
+	// Version 2. The bandwidth the two modems settled on, in Hz. It can be
+	// narrower than was asked for.
+	BandwidthHz uint32 `protobuf:"varint,3,opt,name=bandwidth_hz,json=bandwidthHz,proto3" json:"bandwidth_hz,omitempty"`
+	// Version 2. The call sign this station has in the session. For a call
+	// answered, the one the other station called: my_call or an auxiliary call
+	// sign. For a call made, the one it was made as.
+	Called        string `protobuf:"bytes,4,opt,name=called,proto3" json:"called,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *Connected) Reset() {
 	*x = Connected{}
-	mi := &file_tincan_proto_msgTypes[13]
+	mi := &file_tincan_proto_msgTypes[15]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1197,7 +1413,7 @@ func (x *Connected) String() string {
 func (*Connected) ProtoMessage() {}
 
 func (x *Connected) ProtoReflect() protoreflect.Message {
-	mi := &file_tincan_proto_msgTypes[13]
+	mi := &file_tincan_proto_msgTypes[15]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1210,7 +1426,7 @@ func (x *Connected) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Connected.ProtoReflect.Descriptor instead.
 func (*Connected) Descriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{13}
+	return file_tincan_proto_rawDescGZIP(), []int{15}
 }
 
 func (x *Connected) GetPeer() string {
@@ -1225,6 +1441,20 @@ func (x *Connected) GetIncoming() bool {
 		return x.Incoming
 	}
 	return false
+}
+
+func (x *Connected) GetBandwidthHz() uint32 {
+	if x != nil {
+		return x.BandwidthHz
+	}
+	return 0
+}
+
+func (x *Connected) GetCalled() string {
+	if x != nil {
+		return x.Called
+	}
+	return ""
 }
 
 // How far the host's bytes have got in this session. Both counts start at
@@ -1242,7 +1472,7 @@ type Progress struct {
 
 func (x *Progress) Reset() {
 	*x = Progress{}
-	mi := &file_tincan_proto_msgTypes[14]
+	mi := &file_tincan_proto_msgTypes[16]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1254,7 +1484,7 @@ func (x *Progress) String() string {
 func (*Progress) ProtoMessage() {}
 
 func (x *Progress) ProtoReflect() protoreflect.Message {
-	mi := &file_tincan_proto_msgTypes[14]
+	mi := &file_tincan_proto_msgTypes[16]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1267,7 +1497,7 @@ func (x *Progress) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Progress.ProtoReflect.Descriptor instead.
 func (*Progress) Descriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{14}
+	return file_tincan_proto_rawDescGZIP(), []int{16}
 }
 
 func (x *Progress) GetAccepted() uint64 {
@@ -1301,7 +1531,7 @@ type Disconnected struct {
 
 func (x *Disconnected) Reset() {
 	*x = Disconnected{}
-	mi := &file_tincan_proto_msgTypes[15]
+	mi := &file_tincan_proto_msgTypes[17]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1313,7 +1543,7 @@ func (x *Disconnected) String() string {
 func (*Disconnected) ProtoMessage() {}
 
 func (x *Disconnected) ProtoReflect() protoreflect.Message {
-	mi := &file_tincan_proto_msgTypes[15]
+	mi := &file_tincan_proto_msgTypes[17]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1326,7 +1556,7 @@ func (x *Disconnected) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Disconnected.ProtoReflect.Descriptor instead.
 func (*Disconnected) Descriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{15}
+	return file_tincan_proto_rawDescGZIP(), []int{17}
 }
 
 func (x *Disconnected) GetPeer() string {
@@ -1375,7 +1605,7 @@ type Transmit struct {
 
 func (x *Transmit) Reset() {
 	*x = Transmit{}
-	mi := &file_tincan_proto_msgTypes[16]
+	mi := &file_tincan_proto_msgTypes[18]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1387,7 +1617,7 @@ func (x *Transmit) String() string {
 func (*Transmit) ProtoMessage() {}
 
 func (x *Transmit) ProtoReflect() protoreflect.Message {
-	mi := &file_tincan_proto_msgTypes[16]
+	mi := &file_tincan_proto_msgTypes[18]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1400,7 +1630,7 @@ func (x *Transmit) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Transmit.ProtoReflect.Descriptor instead.
 func (*Transmit) Descriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{16}
+	return file_tincan_proto_rawDescGZIP(), []int{18}
 }
 
 func (x *Transmit) GetOn() bool {
@@ -1427,7 +1657,7 @@ type Link struct {
 
 func (x *Link) Reset() {
 	*x = Link{}
-	mi := &file_tincan_proto_msgTypes[17]
+	mi := &file_tincan_proto_msgTypes[19]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1439,7 +1669,7 @@ func (x *Link) String() string {
 func (*Link) ProtoMessage() {}
 
 func (x *Link) ProtoReflect() protoreflect.Message {
-	mi := &file_tincan_proto_msgTypes[17]
+	mi := &file_tincan_proto_msgTypes[19]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1452,7 +1682,7 @@ func (x *Link) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Link.ProtoReflect.Descriptor instead.
 func (*Link) Descriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{17}
+	return file_tincan_proto_rawDescGZIP(), []int{19}
 }
 
 func (x *Link) GetSnrDb() float32 {
@@ -1497,7 +1727,7 @@ type Heard struct {
 
 func (x *Heard) Reset() {
 	*x = Heard{}
-	mi := &file_tincan_proto_msgTypes[18]
+	mi := &file_tincan_proto_msgTypes[20]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -1509,7 +1739,7 @@ func (x *Heard) String() string {
 func (*Heard) ProtoMessage() {}
 
 func (x *Heard) ProtoReflect() protoreflect.Message {
-	mi := &file_tincan_proto_msgTypes[18]
+	mi := &file_tincan_proto_msgTypes[20]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -1522,7 +1752,7 @@ func (x *Heard) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use Heard.ProtoReflect.Descriptor instead.
 func (*Heard) Descriptor() ([]byte, []int) {
-	return file_tincan_proto_rawDescGZIP(), []int{18}
+	return file_tincan_proto_rawDescGZIP(), []int{20}
 }
 
 func (x *Heard) GetFrom() string {
@@ -1550,7 +1780,7 @@ var File_tincan_proto protoreflect.FileDescriptor
 
 const file_tincan_proto_rawDesc = "" +
 	"\n" +
-	"\ftincan.proto\x12\ttincan.v1\"\x9a\x03\n" +
+	"\ftincan.proto\x12\ttincan.v1\"\xc1\x03\n" +
 	"\aToModem\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12(\n" +
 	"\x05hello\x18\x02 \x01(\v2\x10.tincan.v1.HelloH\x00R\x05hello\x124\n" +
@@ -1562,27 +1792,38 @@ const file_tincan_proto_rawDesc = "" +
 	"disconnect\x18\a \x01(\v2\x15.tincan.v1.DisconnectH\x00R\n" +
 	"disconnect\x12(\n" +
 	"\x05abort\x18\b \x01(\v2\x10.tincan.v1.AbortH\x00R\x05abort\x121\n" +
-	"\bidentify\x18\t \x01(\v2\x13.tincan.v1.IdentifyH\x00R\bidentifyB\x05\n" +
-	"\x03msg\"9\n" +
+	"\bidentify\x18\t \x01(\v2\x13.tincan.v1.IdentifyH\x00R\bidentify\x12%\n" +
+	"\x04ping\x18\n" +
+	" \x01(\v2\x0f.tincan.v1.PingH\x00R\x04pingB\x05\n" +
+	"\x03msg\"Z\n" +
 	"\x05Hello\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\rR\aversion\x12\x16\n" +
-	"\x06client\x18\x02 \x01(\tR\x06client\"j\n" +
+	"\x06client\x18\x02 \x01(\tR\x06client\x12\x1f\n" +
+	"\vkeepalive_s\x18\x03 \x01(\rR\n" +
+	"keepaliveS\"\xbf\x01\n" +
 	"\tConfigure\x12\x17\n" +
 	"\amy_call\x18\x01 \x01(\tR\x06myCall\x12\x1e\n" +
 	"\vkey_lead_ms\x18\x02 \x01(\rR\tkeyLeadMs\x12$\n" +
-	"\x0elink_timeout_s\x18\x03 \x01(\rR\flinkTimeoutS\"\"\n" +
+	"\x0elink_timeout_s\x18\x03 \x01(\rR\flinkTimeoutS\x12!\n" +
+	"\fbandwidth_hz\x18\x04 \x01(\rR\vbandwidthHz\x120\n" +
+	"\taux_calls\x18\x05 \x01(\v2\x13.tincan.v1.AuxCallsR\bauxCalls\" \n" +
+	"\bAuxCalls\x12\x14\n" +
+	"\x05calls\x18\x01 \x03(\tR\x05calls\"\"\n" +
 	"\x06Listen\x12\x18\n" +
-	"\aenabled\x18\x01 \x01(\bR\aenabled\"/\n" +
+	"\aenabled\x18\x01 \x01(\bR\aenabled\"k\n" +
 	"\aConnect\x12\x0e\n" +
 	"\x02to\x18\x01 \x01(\tR\x02to\x12\x14\n" +
-	"\x05tries\x18\x02 \x01(\rR\x05tries\" \n" +
+	"\x05tries\x18\x02 \x01(\rR\x05tries\x12!\n" +
+	"\fbandwidth_hz\x18\x03 \x01(\rR\vbandwidthHz\x12\x17\n" +
+	"\acall_as\x18\x04 \x01(\tR\x06callAs\" \n" +
 	"\x04Data\x12\x18\n" +
 	"\apayload\x18\x01 \x01(\fR\apayload\"\f\n" +
 	"\n" +
 	"Disconnect\"\a\n" +
 	"\x05Abort\"\n" +
 	"\n" +
-	"\bIdentify\"\xef\x03\n" +
+	"\bIdentify\"\x06\n" +
+	"\x04Ping\"\xef\x03\n" +
 	"\tFromModem\x12.\n" +
 	"\awelcome\x18\x01 \x01(\v2\x12.tincan.v1.WelcomeH\x00R\awelcome\x12+\n" +
 	"\x06result\x18\x02 \x01(\v2\x11.tincan.v1.ResultH\x00R\x06result\x12+\n" +
@@ -1595,14 +1836,20 @@ const file_tincan_proto_rawDesc = "" +
 	"\x04link\x18\t \x01(\v2\x0f.tincan.v1.LinkH\x00R\x04link\x12(\n" +
 	"\x05heard\x18\n" +
 	" \x01(\v2\x10.tincan.v1.HeardH\x00R\x05heardB\x05\n" +
-	"\x03msg\"{\n" +
+	"\x03msg\"\xff\x01\n" +
 	"\aWelcome\x12\x18\n" +
 	"\aversion\x18\x01 \x01(\rR\aversion\x12\x14\n" +
 	"\x05modem\x18\x02 \x01(\tR\x05modem\x12\x1f\n" +
 	"\vmax_payload\x18\x03 \x01(\rR\n" +
 	"maxPayload\x12\x1f\n" +
 	"\vqueue_limit\x18\x04 \x01(\rR\n" +
-	"queueLimit\"\xb4\x01\n" +
+	"queueLimit\x12#\n" +
+	"\rbandwidths_hz\x18\x05 \x03(\rR\fbandwidthsHz\x12\x1f\n" +
+	"\vheartbeat_s\x18\x06 \x01(\rR\n" +
+	"heartbeatS\x12\x1b\n" +
+	"\taux_calls\x18\a \x01(\rR\bauxCalls\x12\x1f\n" +
+	"\vhost_buffer\x18\b \x01(\rR\n" +
+	"hostBuffer\"\xb4\x01\n" +
 	"\x06Result\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\rR\x02id\x12-\n" +
 	"\x05error\x18\x02 \x01(\x0e2\x17.tincan.v1.Result.ErrorR\x05error\x12\x16\n" +
@@ -1622,10 +1869,12 @@ const file_tincan_proto_rawDesc = "" +
 	"\x04IDLE\x10\x00\x12\v\n" +
 	"\aCALLING\x10\x01\x12\r\n" +
 	"\tCONNECTED\x10\x02\x12\v\n" +
-	"\aCLOSING\x10\x03\";\n" +
+	"\aCLOSING\x10\x03\"v\n" +
 	"\tConnected\x12\x12\n" +
 	"\x04peer\x18\x01 \x01(\tR\x04peer\x12\x1a\n" +
-	"\bincoming\x18\x02 \x01(\bR\bincoming\"D\n" +
+	"\bincoming\x18\x02 \x01(\bR\bincoming\x12!\n" +
+	"\fbandwidth_hz\x18\x03 \x01(\rR\vbandwidthHz\x12\x16\n" +
+	"\x06called\x18\x04 \x01(\tR\x06called\"D\n" +
 	"\bProgress\x12\x1a\n" +
 	"\baccepted\x18\x01 \x01(\x04R\baccepted\x12\x1c\n" +
 	"\tdelivered\x18\x02 \x01(\x04R\tdelivered\"\x85\x02\n" +
@@ -1666,7 +1915,7 @@ func file_tincan_proto_rawDescGZIP() []byte {
 }
 
 var file_tincan_proto_enumTypes = make([]protoimpl.EnumInfo, 3)
-var file_tincan_proto_msgTypes = make([]protoimpl.MessageInfo, 19)
+var file_tincan_proto_msgTypes = make([]protoimpl.MessageInfo, 21)
 var file_tincan_proto_goTypes = []any{
 	(Result_Error)(0),        // 0: tincan.v1.Result.Error
 	(Status_State)(0),        // 1: tincan.v1.Status.State
@@ -1674,50 +1923,54 @@ var file_tincan_proto_goTypes = []any{
 	(*ToModem)(nil),          // 3: tincan.v1.ToModem
 	(*Hello)(nil),            // 4: tincan.v1.Hello
 	(*Configure)(nil),        // 5: tincan.v1.Configure
-	(*Listen)(nil),           // 6: tincan.v1.Listen
-	(*Connect)(nil),          // 7: tincan.v1.Connect
-	(*Data)(nil),             // 8: tincan.v1.Data
-	(*Disconnect)(nil),       // 9: tincan.v1.Disconnect
-	(*Abort)(nil),            // 10: tincan.v1.Abort
-	(*Identify)(nil),         // 11: tincan.v1.Identify
-	(*FromModem)(nil),        // 12: tincan.v1.FromModem
-	(*Welcome)(nil),          // 13: tincan.v1.Welcome
-	(*Result)(nil),           // 14: tincan.v1.Result
-	(*Status)(nil),           // 15: tincan.v1.Status
-	(*Connected)(nil),        // 16: tincan.v1.Connected
-	(*Progress)(nil),         // 17: tincan.v1.Progress
-	(*Disconnected)(nil),     // 18: tincan.v1.Disconnected
-	(*Transmit)(nil),         // 19: tincan.v1.Transmit
-	(*Link)(nil),             // 20: tincan.v1.Link
-	(*Heard)(nil),            // 21: tincan.v1.Heard
+	(*AuxCalls)(nil),         // 6: tincan.v1.AuxCalls
+	(*Listen)(nil),           // 7: tincan.v1.Listen
+	(*Connect)(nil),          // 8: tincan.v1.Connect
+	(*Data)(nil),             // 9: tincan.v1.Data
+	(*Disconnect)(nil),       // 10: tincan.v1.Disconnect
+	(*Abort)(nil),            // 11: tincan.v1.Abort
+	(*Identify)(nil),         // 12: tincan.v1.Identify
+	(*Ping)(nil),             // 13: tincan.v1.Ping
+	(*FromModem)(nil),        // 14: tincan.v1.FromModem
+	(*Welcome)(nil),          // 15: tincan.v1.Welcome
+	(*Result)(nil),           // 16: tincan.v1.Result
+	(*Status)(nil),           // 17: tincan.v1.Status
+	(*Connected)(nil),        // 18: tincan.v1.Connected
+	(*Progress)(nil),         // 19: tincan.v1.Progress
+	(*Disconnected)(nil),     // 20: tincan.v1.Disconnected
+	(*Transmit)(nil),         // 21: tincan.v1.Transmit
+	(*Link)(nil),             // 22: tincan.v1.Link
+	(*Heard)(nil),            // 23: tincan.v1.Heard
 }
 var file_tincan_proto_depIdxs = []int32{
 	4,  // 0: tincan.v1.ToModem.hello:type_name -> tincan.v1.Hello
 	5,  // 1: tincan.v1.ToModem.configure:type_name -> tincan.v1.Configure
-	6,  // 2: tincan.v1.ToModem.listen:type_name -> tincan.v1.Listen
-	7,  // 3: tincan.v1.ToModem.connect:type_name -> tincan.v1.Connect
-	8,  // 4: tincan.v1.ToModem.data:type_name -> tincan.v1.Data
-	9,  // 5: tincan.v1.ToModem.disconnect:type_name -> tincan.v1.Disconnect
-	10, // 6: tincan.v1.ToModem.abort:type_name -> tincan.v1.Abort
-	11, // 7: tincan.v1.ToModem.identify:type_name -> tincan.v1.Identify
-	13, // 8: tincan.v1.FromModem.welcome:type_name -> tincan.v1.Welcome
-	14, // 9: tincan.v1.FromModem.result:type_name -> tincan.v1.Result
-	15, // 10: tincan.v1.FromModem.status:type_name -> tincan.v1.Status
-	16, // 11: tincan.v1.FromModem.connected:type_name -> tincan.v1.Connected
-	8,  // 12: tincan.v1.FromModem.data:type_name -> tincan.v1.Data
-	17, // 13: tincan.v1.FromModem.progress:type_name -> tincan.v1.Progress
-	18, // 14: tincan.v1.FromModem.disconnected:type_name -> tincan.v1.Disconnected
-	19, // 15: tincan.v1.FromModem.transmit:type_name -> tincan.v1.Transmit
-	20, // 16: tincan.v1.FromModem.link:type_name -> tincan.v1.Link
-	21, // 17: tincan.v1.FromModem.heard:type_name -> tincan.v1.Heard
-	0,  // 18: tincan.v1.Result.error:type_name -> tincan.v1.Result.Error
-	1,  // 19: tincan.v1.Status.state:type_name -> tincan.v1.Status.State
-	2,  // 20: tincan.v1.Disconnected.reason:type_name -> tincan.v1.Disconnected.Reason
-	21, // [21:21] is the sub-list for method output_type
-	21, // [21:21] is the sub-list for method input_type
-	21, // [21:21] is the sub-list for extension type_name
-	21, // [21:21] is the sub-list for extension extendee
-	0,  // [0:21] is the sub-list for field type_name
+	7,  // 2: tincan.v1.ToModem.listen:type_name -> tincan.v1.Listen
+	8,  // 3: tincan.v1.ToModem.connect:type_name -> tincan.v1.Connect
+	9,  // 4: tincan.v1.ToModem.data:type_name -> tincan.v1.Data
+	10, // 5: tincan.v1.ToModem.disconnect:type_name -> tincan.v1.Disconnect
+	11, // 6: tincan.v1.ToModem.abort:type_name -> tincan.v1.Abort
+	12, // 7: tincan.v1.ToModem.identify:type_name -> tincan.v1.Identify
+	13, // 8: tincan.v1.ToModem.ping:type_name -> tincan.v1.Ping
+	6,  // 9: tincan.v1.Configure.aux_calls:type_name -> tincan.v1.AuxCalls
+	15, // 10: tincan.v1.FromModem.welcome:type_name -> tincan.v1.Welcome
+	16, // 11: tincan.v1.FromModem.result:type_name -> tincan.v1.Result
+	17, // 12: tincan.v1.FromModem.status:type_name -> tincan.v1.Status
+	18, // 13: tincan.v1.FromModem.connected:type_name -> tincan.v1.Connected
+	9,  // 14: tincan.v1.FromModem.data:type_name -> tincan.v1.Data
+	19, // 15: tincan.v1.FromModem.progress:type_name -> tincan.v1.Progress
+	20, // 16: tincan.v1.FromModem.disconnected:type_name -> tincan.v1.Disconnected
+	21, // 17: tincan.v1.FromModem.transmit:type_name -> tincan.v1.Transmit
+	22, // 18: tincan.v1.FromModem.link:type_name -> tincan.v1.Link
+	23, // 19: tincan.v1.FromModem.heard:type_name -> tincan.v1.Heard
+	0,  // 20: tincan.v1.Result.error:type_name -> tincan.v1.Result.Error
+	1,  // 21: tincan.v1.Status.state:type_name -> tincan.v1.Status.State
+	2,  // 22: tincan.v1.Disconnected.reason:type_name -> tincan.v1.Disconnected.Reason
+	23, // [23:23] is the sub-list for method output_type
+	23, // [23:23] is the sub-list for method input_type
+	23, // [23:23] is the sub-list for extension type_name
+	23, // [23:23] is the sub-list for extension extendee
+	0,  // [0:23] is the sub-list for field type_name
 }
 
 func init() { file_tincan_proto_init() }
@@ -1734,8 +1987,9 @@ func file_tincan_proto_init() {
 		(*ToModem_Disconnect)(nil),
 		(*ToModem_Abort)(nil),
 		(*ToModem_Identify)(nil),
+		(*ToModem_Ping)(nil),
 	}
-	file_tincan_proto_msgTypes[9].OneofWrappers = []any{
+	file_tincan_proto_msgTypes[11].OneofWrappers = []any{
 		(*FromModem_Welcome)(nil),
 		(*FromModem_Result)(nil),
 		(*FromModem_Status)(nil),
@@ -1753,7 +2007,7 @@ func file_tincan_proto_init() {
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_tincan_proto_rawDesc), len(file_tincan_proto_rawDesc)),
 			NumEnums:      3,
-			NumMessages:   19,
+			NumMessages:   21,
 			NumExtensions: 0,
 			NumServices:   0,
 		},
